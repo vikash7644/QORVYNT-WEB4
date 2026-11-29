@@ -14,7 +14,7 @@ pub const VAULT_FORMAT_VERSION: u16 = 1;
 pub const VAULT_KEY_BYTES: usize = 32;
 pub const VAULT_NONCE_BYTES: usize = 24;
 
-const VAULT_DOMAIN: &[u8] = b"QORVYNT-WEB4-DATA-VAULT-V1\\0";
+const VAULT_DOMAIN: &[u8] = b"QORVYNT-WEB4-DATA-VAULT-V1\0";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncryptedRecord {
