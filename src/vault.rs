@@ -13,6 +13,7 @@ use chacha20poly1305::{
 pub const VAULT_FORMAT_VERSION: u16 = 1;
 pub const VAULT_KEY_BYTES: usize = 32;
 pub const VAULT_NONCE_BYTES: usize = 24;
+const AUTH_TAG_BYTES: usize = 16;
 
 const VAULT_DOMAIN: &[u8] = b"QORVYNT-WEB4-DATA-VAULT-V1\0";
 
@@ -31,6 +32,7 @@ pub enum VaultError {
     EmptyOwner,
     EmptyResource,
     PlaintextTooLarge,
+    CiphertextTooLarge,
     AuthenticationFailed,
 }
 
@@ -84,6 +86,9 @@ impl DataVault {
             return Err(VaultError::UnsupportedVersion);
         }
         validate_labels(expected_owner, expected_resource)?;
+        if record.ciphertext.len() > super::protocol::MAX_MESSAGE_BYTES + AUTH_TAG_BYTES {
+            return Err(VaultError::CiphertextTooLarge);
+        }
         if record.owner_did != expected_owner || record.resource_id != expected_resource {
             return Err(VaultError::AuthenticationFailed);
         }
@@ -177,6 +182,21 @@ mod tests {
         assert_eq!(
             DataVault::decrypt(&record, OWNER, RESOURCE, &key()),
             Err(VaultError::AuthenticationFailed)
+        );
+    }
+
+    #[test]
+    fn rejects_oversized_ciphertext_before_decryption() {
+        let record = EncryptedRecord {
+            version: VAULT_FORMAT_VERSION,
+            owner_did: OWNER.to_owned(),
+            resource_id: RESOURCE.to_owned(),
+            nonce: nonce(),
+            ciphertext: vec![0; super::super::protocol::MAX_MESSAGE_BYTES + AUTH_TAG_BYTES + 1],
+        };
+        assert_eq!(
+            DataVault::decrypt(&record, OWNER, RESOURCE, &key()),
+            Err(VaultError::CiphertextTooLarge)
         );
     }
 
