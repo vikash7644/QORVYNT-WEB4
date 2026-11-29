@@ -11,6 +11,9 @@ use crate::identity::IdentityKey;
 
 pub const PROTOCOL_VERSION: u16 = 1;
 pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
+pub const MAX_IDENTITY_LABEL_BYTES: usize = 256;
+pub const MAX_MESSAGE_ID_BYTES: usize = 128;
+const MAX_TRACKED_MESSAGES: usize = 65_536;
 const ENVELOPE_DOMAIN: &[u8] = b"QORVYNT-WEB4-FEDERATION-ENVELOPE-V1\0";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +38,12 @@ impl MessageEnvelope {
             || self.message_id.trim().is_empty()
         {
             return Err(EnvelopeError::EmptyField);
+        }
+        if self.sender.len() > MAX_IDENTITY_LABEL_BYTES
+            || self.recipient.len() > MAX_IDENTITY_LABEL_BYTES
+            || self.message_id.len() > MAX_MESSAGE_ID_BYTES
+        {
+            return Err(EnvelopeError::FieldTooLarge);
         }
         if self.payload.len() > MAX_MESSAGE_BYTES {
             return Err(EnvelopeError::PayloadTooLarge);
@@ -85,6 +94,8 @@ pub enum EnvelopeError {
     UnsupportedVersion,
     EmptyField,
     PayloadTooLarge,
+    FieldTooLarge,
+    ReplayCapacityReached,
     SignerDoesNotMatchSender,
     SenderMismatch,
     WrongRecipient,
@@ -144,6 +155,9 @@ impl ReplayGuard {
         let key = (envelope.sender.clone(), envelope.message_id.clone());
         if self.seen.contains_key(&key) {
             return Err(EnvelopeError::Replay);
+        }
+        if self.seen.len() >= MAX_TRACKED_MESSAGES {
+            return Err(EnvelopeError::ReplayCapacityReached);
         }
         self.seen.insert(key, envelope.expires_at);
         Ok(())
@@ -231,6 +245,32 @@ mod tests {
         assert_eq!(
             guard.accept(&envelope, &sender, "node:b", 110, 5, 120),
             Err(EnvelopeError::InvalidSignature)
+        );
+    }
+
+    #[test]
+    fn rejects_oversized_envelope_identifiers_before_signing() {
+        let (signer, sender) = identity(36);
+        let oversized = "x".repeat(MAX_MESSAGE_ID_BYTES + 1);
+        assert_eq!(
+            MessageEnvelope::sign(&sender, "node:b", oversized, 100, 160, vec![], &signer),
+            Err(EnvelopeError::FieldTooLarge)
+        );
+    }
+
+    #[test]
+    fn replay_guard_has_a_hard_capacity_limit() {
+        let (signer, sender) = identity(37);
+        let mut guard = ReplayGuard::new();
+        guard.seen = (0..MAX_TRACKED_MESSAGES)
+            .map(|index| ((sender.did().to_owned(), format!("prefill-{index}")), 1000))
+            .collect();
+        let envelope = MessageEnvelope::sign(
+            &sender, "node:b", "capacity-test", 100, 160, vec![], &signer
+        ).unwrap();
+        assert_eq!(
+            guard.accept(&envelope, &sender, "node:b", 110, 5, 120),
+            Err(EnvelopeError::ReplayCapacityReached)
         );
     }
 
