@@ -101,6 +101,13 @@ impl IdentityLog for FileIdentityLog {
             .append(true)
             .open(&self.path)?;
         let original_len = file.metadata()?.len();
+        if original_len
+            .checked_add(frame.len() as u64)
+            .filter(|new_len| *new_len <= MAX_LOG_BYTES)
+            .is_none()
+        {
+            return Err(StorageError::LogTooLarge);
+        }
         if let Err(error) = file.write_all(&frame).and_then(|()| file.sync_data()) {
             // A failed append must not leave a truncated frame that makes the
             // entire identity history unreadable on the next restart.
@@ -365,6 +372,30 @@ mod tests {
             assert!(persistent.resolver().resolve(new_key.did(), 30).is_none());
             assert_eq!(persistent.resolver().events().len(), 3);
         }
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn refuses_append_that_would_exceed_log_limit() {
+        let path = temp_path();
+        File::create(&path)
+            .unwrap()
+            .set_len(MAX_LOG_BYTES)
+            .unwrap();
+        let signer = SigningKey::from_bytes(&[71; 32]);
+        let key = IdentityKey::from_public_key(signer.verifying_key().to_bytes()).unwrap();
+        let payload = IdentityResolver::registration_payload(key.did(), 100);
+        let proof = signer
+            .sign(&IdentityKey::signature_payload(&payload))
+            .to_bytes();
+        let mut log = FileIdentityLog::open(&path);
+        let operation = IdentityOperation::Register {
+            did: key.did().to_owned(),
+            created_at: 100,
+            proof,
+        };
+        assert!(matches!(log.append(&operation), Err(StorageError::LogTooLarge)));
+        assert_eq!(fs::metadata(&path).unwrap().len(), MAX_LOG_BYTES);
         fs::remove_file(path).unwrap();
     }
 
