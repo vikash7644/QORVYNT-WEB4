@@ -27,7 +27,11 @@ pub struct EncryptedRecord {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VaultError {
-    UnsupportedVersion, EmptyOwner, EmptyResource, PlaintextTooLarge, AuthenticationFailed,
+    UnsupportedVersion,
+    EmptyOwner,
+    EmptyResource,
+    PlaintextTooLarge,
+    AuthenticationFailed,
 }
 
 pub struct DataVault;
@@ -37,8 +41,11 @@ impl DataVault {
     /// The caller must supply a random 32-byte key and a fresh random 24-byte nonce.
     /// Never reuse a nonce with the same key. Owner and resource are authenticated as AAD.
     pub fn encrypt(
-        owner_did: impl Into<String>, resource_id: impl Into<String>, plaintext: &[u8],
-        key: &[u8; VAULT_KEY_BYTES], nonce: [u8; VAULT_NONCE_BYTES],
+        owner_did: impl Into<String>,
+        resource_id: impl Into<String>,
+        plaintext: &[u8],
+        key: &[u8; VAULT_KEY_BYTES],
+        nonce: [u8; VAULT_NONCE_BYTES],
     ) -> Result<EncryptedRecord, VaultError> {
         let owner_did = owner_did.into();
         let resource_id = resource_id.into();
@@ -48,32 +55,59 @@ impl DataVault {
         }
         let cipher = XChaCha20Poly1305::new(key.into());
         let aad = associated_data(VAULT_FORMAT_VERSION, &owner_did, &resource_id);
-        let ciphertext = cipher.encrypt(
-            XNonce::from_slice(&nonce), Payload { msg: plaintext, aad: &aad },
-        ).map_err(|_| VaultError::AuthenticationFailed)?;
-        Ok(EncryptedRecord { version: VAULT_FORMAT_VERSION, owner_did, resource_id, nonce, ciphertext })
+        let ciphertext = cipher
+            .encrypt(
+                XNonce::from_slice(&nonce),
+                Payload {
+                    msg: plaintext,
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| VaultError::AuthenticationFailed)?;
+        Ok(EncryptedRecord {
+            version: VAULT_FORMAT_VERSION,
+            owner_did,
+            resource_id,
+            nonce,
+            ciphertext,
+        })
     }
 
     /// Decrypt only when owner and resource exactly match the authenticated labels.
     pub fn decrypt(
-        record: &EncryptedRecord, expected_owner: &str, expected_resource: &str,
+        record: &EncryptedRecord,
+        expected_owner: &str,
+        expected_resource: &str,
         key: &[u8; VAULT_KEY_BYTES],
     ) -> Result<Vec<u8>, VaultError> {
-        if record.version != VAULT_FORMAT_VERSION { return Err(VaultError::UnsupportedVersion); }
+        if record.version != VAULT_FORMAT_VERSION {
+            return Err(VaultError::UnsupportedVersion);
+        }
         validate_labels(expected_owner, expected_resource)?;
         if record.owner_did != expected_owner || record.resource_id != expected_resource {
             return Err(VaultError::AuthenticationFailed);
         }
         let cipher = XChaCha20Poly1305::new(key.into());
         let aad = associated_data(record.version, expected_owner, expected_resource);
-        cipher.decrypt(XNonce::from_slice(&record.nonce), Payload { msg: &record.ciphertext, aad: &aad })
+        cipher
+            .decrypt(
+                XNonce::from_slice(&record.nonce),
+                Payload {
+                    msg: &record.ciphertext,
+                    aad: &aad,
+                },
+            )
             .map_err(|_| VaultError::AuthenticationFailed)
     }
 }
 
 fn validate_labels(owner: &str, resource: &str) -> Result<(), VaultError> {
-    if owner.trim().is_empty() { return Err(VaultError::EmptyOwner); }
-    if resource.trim().is_empty() { return Err(VaultError::EmptyResource); }
+    if owner.trim().is_empty() {
+        return Err(VaultError::EmptyOwner);
+    }
+    if resource.trim().is_empty() {
+        return Err(VaultError::EmptyResource);
+    }
     Ok(())
 }
 
@@ -95,29 +129,49 @@ mod tests {
     use super::*;
     const OWNER: &str = "did:qorvynt:user:alice";
     const RESOURCE: &str = "vault:alice:profile";
-    fn key() -> [u8; VAULT_KEY_BYTES] { [0x42; VAULT_KEY_BYTES] }
-    fn nonce() -> [u8; VAULT_NONCE_BYTES] { [0x24; VAULT_NONCE_BYTES] }
+    fn key() -> [u8; VAULT_KEY_BYTES] {
+        [0x42; VAULT_KEY_BYTES]
+    }
+    fn nonce() -> [u8; VAULT_NONCE_BYTES] {
+        [0x24; VAULT_NONCE_BYTES]
+    }
 
     #[test]
     fn encrypts_and_decrypts_owner_scoped_record() {
-        let record = DataVault::encrypt(OWNER, RESOURCE, b"private profile", &key(), nonce()).unwrap();
+        let record =
+            DataVault::encrypt(OWNER, RESOURCE, b"private profile", &key(), nonce()).unwrap();
         assert_ne!(record.ciphertext, b"private profile");
-        assert_eq!(DataVault::decrypt(&record, OWNER, RESOURCE, &key()).unwrap(), b"private profile");
+        assert_eq!(
+            DataVault::decrypt(&record, OWNER, RESOURCE, &key()).unwrap(),
+            b"private profile"
+        );
     }
 
     #[test]
     fn rejects_wrong_owner_resource_and_key() {
         let record = DataVault::encrypt(OWNER, RESOURCE, b"secret", &key(), nonce()).unwrap();
-        assert_eq!(DataVault::decrypt(&record, "did:qorvynt:user:bob", RESOURCE, &key()), Err(VaultError::AuthenticationFailed));
-        assert_eq!(DataVault::decrypt(&record, OWNER, "vault:alice:payments", &key()), Err(VaultError::AuthenticationFailed));
-        assert_eq!(DataVault::decrypt(&record, OWNER, RESOURCE, &[0x99; VAULT_KEY_BYTES]), Err(VaultError::AuthenticationFailed));
+        assert_eq!(
+            DataVault::decrypt(&record, "did:qorvynt:user:bob", RESOURCE, &key()),
+            Err(VaultError::AuthenticationFailed)
+        );
+        assert_eq!(
+            DataVault::decrypt(&record, OWNER, "vault:alice:payments", &key()),
+            Err(VaultError::AuthenticationFailed)
+        );
+        assert_eq!(
+            DataVault::decrypt(&record, OWNER, RESOURCE, &[0x99; VAULT_KEY_BYTES]),
+            Err(VaultError::AuthenticationFailed)
+        );
     }
 
     #[test]
     fn rejects_ciphertext_and_nonce_tampering() {
         let mut record = DataVault::encrypt(OWNER, RESOURCE, b"secret", &key(), nonce()).unwrap();
         record.ciphertext[0] ^= 1;
-        assert_eq!(DataVault::decrypt(&record, OWNER, RESOURCE, &key()), Err(VaultError::AuthenticationFailed));
+        assert_eq!(
+            DataVault::decrypt(&record, OWNER, RESOURCE, &key()),
+            Err(VaultError::AuthenticationFailed)
+        );
         let mut record = DataVault::encrypt(OWNER, RESOURCE, b"secret", &key(), nonce()).unwrap();
         record.nonce[0] ^= 1;
         assert_eq!(DataVault::decrypt(&record, OWNER, RESOURCE, &key()), Err(VaultError::AuthenticationFailed));
@@ -125,9 +179,18 @@ mod tests {
 
     #[test]
     fn rejects_empty_labels_and_oversized_plaintext() {
-        assert_eq!(DataVault::encrypt("", RESOURCE, b"x", &key(), nonce()), Err(VaultError::EmptyOwner));
-        assert_eq!(DataVault::encrypt(OWNER, "", b"x", &key(), nonce()), Err(VaultError::EmptyResource));
+        assert_eq!(
+            DataVault::encrypt("", RESOURCE, b"x", &key(), nonce()),
+            Err(VaultError::EmptyOwner)
+        );
+        assert_eq!(
+            DataVault::encrypt(OWNER, "", b"x", &key(), nonce()),
+            Err(VaultError::EmptyResource)
+        );
         let large = vec![0; super::super::protocol::MAX_MESSAGE_BYTES + 1];
-        assert_eq!(DataVault::encrypt(OWNER, RESOURCE, &large, &key(), nonce()), Err(VaultError::PlaintextTooLarge));
+        assert_eq!(
+            DataVault::encrypt(OWNER, RESOURCE, &large, &key(), nonce()),
+            Err(VaultError::PlaintextTooLarge)
+        );
     }
 }
