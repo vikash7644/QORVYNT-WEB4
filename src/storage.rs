@@ -378,10 +378,7 @@ mod tests {
     #[test]
     fn refuses_append_that_would_exceed_log_limit() {
         let path = temp_path();
-        File::create(&path)
-            .unwrap()
-            .set_len(MAX_LOG_BYTES)
-            .unwrap();
+        File::create(&path).unwrap().set_len(MAX_LOG_BYTES).unwrap();
         let signer = SigningKey::from_bytes(&[71; 32]);
         let key = IdentityKey::from_public_key(signer.verifying_key().to_bytes()).unwrap();
         let payload = IdentityResolver::registration_payload(key.did(), 100);
@@ -394,7 +391,10 @@ mod tests {
             created_at: 100,
             proof,
         };
-        assert!(matches!(log.append(&operation), Err(StorageError::LogTooLarge)));
+        assert!(matches!(
+            log.append(&operation),
+            Err(StorageError::LogTooLarge)
+        ));
         assert_eq!(fs::metadata(&path).unwrap().len(), MAX_LOG_BYTES);
         fs::remove_file(path).unwrap();
     }
