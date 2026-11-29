@@ -174,7 +174,10 @@ mod tests {
         );
         let mut record = DataVault::encrypt(OWNER, RESOURCE, b"secret", &key(), nonce()).unwrap();
         record.nonce[0] ^= 1;
-        assert_eq!(DataVault::decrypt(&record, OWNER, RESOURCE, &key()), Err(VaultError::AuthenticationFailed));
+        assert_eq!(
+            DataVault::decrypt(&record, OWNER, RESOURCE, &key()),
+            Err(VaultError::AuthenticationFailed)
+        );
     }
 
     #[test]
