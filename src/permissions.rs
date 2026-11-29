@@ -8,6 +8,13 @@ use crate::{
     identity::IdentityKey, resolver::IdentityResolver, Action, Capability, PrincipalId, ResourceId,
 };
 
+/// Maximum UTF-8 byte length for each permission-request identifier or label.
+pub const MAX_PERMISSION_FIELD_BYTES: usize = 256;
+/// Maximum number of distinct actions in one permission request.
+pub const MAX_PERMISSION_ACTIONS: usize = 64;
+/// Permission requests may remain valid for at most 30 days.
+pub const MAX_PERMISSION_LIFETIME_SECONDS: u64 = 30 * 24 * 60 * 60;
+
 /// A request for narrowly-scoped access, submitted by an already identified agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionRequest {
@@ -53,19 +60,43 @@ impl PermissionRequest {
         if self.resource.trim().is_empty() {
             return Err(RequestValidationError::EmptyResource);
         }
+        if self.id.len() > MAX_PERMISSION_FIELD_BYTES
+            || self.requester.len() > MAX_PERMISSION_FIELD_BYTES
+            || self.resource_owner.len() > MAX_PERMISSION_FIELD_BYTES
+            || self.resource.len() > MAX_PERMISSION_FIELD_BYTES
+        {
+            return Err(RequestValidationError::FieldTooLarge);
+        }
         if self.actions.is_empty() {
             return Err(RequestValidationError::NoActions);
         }
+        if self.actions.len() > MAX_PERMISSION_ACTIONS {
+            return Err(RequestValidationError::TooManyActions);
+        }
         if self.actions.iter().any(|action| action.trim().is_empty()) {
             return Err(RequestValidationError::EmptyAction);
+        }
+        if self
+            .actions
+            .iter()
+            .any(|action| action.len() > MAX_PERMISSION_FIELD_BYTES)
+        {
+            return Err(RequestValidationError::FieldTooLarge);
         }
         for (index, action) in self.actions.iter().enumerate() {
             if self.actions[..index].contains(action) {
                 return Err(RequestValidationError::DuplicateAction);
             }
         }
-        if self.expires_at <= self.requested_at {
+        let lifetime = self
+            .expires_at
+            .checked_sub(self.requested_at)
+            .ok_or(RequestValidationError::InvalidValidityWindow)?;
+        if lifetime == 0 {
             return Err(RequestValidationError::InvalidValidityWindow);
+        }
+        if lifetime > MAX_PERMISSION_LIFETIME_SECONDS {
+            return Err(RequestValidationError::LifetimeTooLong);
         }
         Ok(())
     }
@@ -81,6 +112,9 @@ pub enum RequestValidationError {
     EmptyAction,
     DuplicateAction,
     InvalidValidityWindow,
+    FieldTooLarge,
+    TooManyActions,
+    LifetimeTooLong,
 }
 
 /// A consent decision represented as a structured, reviewable event.
@@ -311,6 +345,42 @@ mod tests {
         assert_eq!(
             approve_request(&request(), "did:qorvynt:user:owner", 500),
             Err(ApprovalError::ApprovalOutsideRequestWindow)
+        );
+    }
+
+    #[test]
+    fn rejects_oversized_fields_and_action_lists() {
+        let mut oversized = request();
+        oversized.resource = "r".repeat(MAX_PERMISSION_FIELD_BYTES + 1);
+        assert_eq!(
+            oversized.validate(),
+            Err(RequestValidationError::FieldTooLarge)
+        );
+
+        let mut too_many = request();
+        too_many.actions = (0..=MAX_PERMISSION_ACTIONS)
+            .map(|index| format!("action.{index}"))
+            .collect();
+        assert_eq!(
+            too_many.validate(),
+            Err(RequestValidationError::TooManyActions)
+        );
+
+        let mut oversized_action = request();
+        oversized_action.actions = vec!["a".repeat(MAX_PERMISSION_FIELD_BYTES + 1)];
+        assert_eq!(
+            oversized_action.validate(),
+            Err(RequestValidationError::FieldTooLarge)
+        );
+    }
+
+    #[test]
+    fn rejects_permission_requests_with_excessive_lifetime() {
+        let mut long_lived = request();
+        long_lived.expires_at = long_lived.requested_at + MAX_PERMISSION_LIFETIME_SECONDS + 1;
+        assert_eq!(
+            long_lived.validate(),
+            Err(RequestValidationError::LifetimeTooLong)
         );
     }
 
