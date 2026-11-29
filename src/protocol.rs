@@ -266,8 +266,15 @@ mod tests {
             .map(|index| ((sender.did().to_owned(), format!("prefill-{index}")), 1000))
             .collect();
         let envelope = MessageEnvelope::sign(
-            &sender, "node:b", "capacity-test", 100, 160, vec![], &signer
-        ).unwrap();
+            &sender,
+            "node:b",
+            "capacity-test",
+            100,
+            160,
+            vec![],
+            &signer,
+        )
+        .unwrap();
         assert_eq!(
             guard.accept(&envelope, &sender, "node:b", 110, 5, 120),
             Err(EnvelopeError::ReplayCapacityReached)
