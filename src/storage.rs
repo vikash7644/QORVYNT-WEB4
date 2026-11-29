@@ -87,13 +87,27 @@ impl IdentityLog for FileIdentityLog {
         if record.is_empty() || record.len() > MAX_RECORD_BYTES {
             return Err(StorageError::RecordTooLarge);
         }
+        let mut frame = Vec::with_capacity(4 + record.len());
+        frame.extend_from_slice(&(record.len() as u32).to_be_bytes());
+        frame.extend_from_slice(&record);
+
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&self.path)?;
-        file.write_all(&(record.len() as u32).to_be_bytes())?;
-        file.write_all(&record)?;
-        file.sync_data()?;
+        let original_len = file.metadata()?.len();
+        if let Err(error) = file.write_all(&frame).and_then(|()| file.sync_data()) {
+            // A failed append must not leave a truncated frame that makes the
+            // entire identity history unreadable on the next restart.
+            if file
+                .set_len(original_len)
+                .and_then(|()| file.sync_data())
+                .is_err()
+            {
+                return Err(StorageError::CorruptLog);
+            }
+            return Err(StorageError::Io(error));
+        }
         Ok(())
     }
 }
