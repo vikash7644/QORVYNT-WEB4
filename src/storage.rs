@@ -16,12 +16,14 @@ use crate::{
 };
 
 const MAX_RECORD_BYTES: usize = 4096;
+const MAX_LOG_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug)]
 pub enum StorageError {
     Io(std::io::Error),
     CorruptLog,
     RecordTooLarge,
+    LogTooLarge,
     Resolver(ResolverError),
 }
 
@@ -62,9 +64,12 @@ impl IdentityLog for FileIdentityLog {
         if !self.path.exists() {
             return Ok(Vec::new());
         }
-        let mut file = File::open(&self.path)?;
+        let file = File::open(&self.path)?;
         let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
+        file.take(MAX_LOG_BYTES + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_LOG_BYTES {
+            return Err(StorageError::LogTooLarge);
+        }
         let mut cursor = 0;
         let mut operations = Vec::new();
         while cursor < bytes.len() {
@@ -360,6 +365,18 @@ mod tests {
             assert!(persistent.resolver().resolve(new_key.did(), 30).is_none());
             assert_eq!(persistent.resolver().events().len(), 3);
         }
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn rejects_oversized_log_before_unbounded_read() {
+        let path = temp_path();
+        File::create(&path)
+            .unwrap()
+            .set_len(MAX_LOG_BYTES + 1)
+            .unwrap();
+        let result = FileIdentityLog::open(&path).load();
+        assert!(matches!(result, Err(StorageError::LogTooLarge)));
         fs::remove_file(path).unwrap();
     }
 
